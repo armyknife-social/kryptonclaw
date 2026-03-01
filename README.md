@@ -58,6 +58,14 @@ Kryptonclaw catches all of these patterns and more. It applies both regex-based 
 
 ## Installation
 
+### From crates.io
+
+```bash
+cargo install kryptonclaw
+```
+
+This installs both `kryptonclaw` (CLI) and `kryptonclaw-mcp` (MCP server) to `~/.cargo/bin/`.
+
 ### From source
 
 ```bash
@@ -75,6 +83,7 @@ Requires Rust 1.75 or later.
 ### Add to PATH
 
 ```bash
+# If installed from source:
 cp target/release/kryptonclaw ~/.local/bin/
 cp target/release/kryptonclaw-mcp ~/.local/bin/
 ```
