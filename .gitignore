@@ -1,0 +1,40 @@
+# Rust
+/target/
+Cargo.lock
+**/*.rs.bk
+*.pdb
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Testing
+/test-output/
+/quarantine-test/
+
+# Config
+local-config.toml
+CLAUDE.md
+.env
+*.local
+
+# Build artifacts
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Release builds
+/dist/
+/release/
+sandbox/
+
+# Plans
+docs/plans/
+
+# Worktrees
+.worktrees/
