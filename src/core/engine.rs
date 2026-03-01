@@ -1,6 +1,7 @@
 use crate::core::{Config, PluginScanReport, ScanReport};
 use crate::plugins::builtin::{
-    cicd::CicdScanner, secrets::SecretsScanner, supply_chain::SupplyChainScanner,
+    cicd::CicdScanner, secrets::SecretsScanner, skills::SkillsScanner,
+    supply_chain::SupplyChainScanner,
 };
 use crate::plugins::traits::{ScanContext, ScanPhase, SecurityPlugin};
 use anyhow::Result;
@@ -23,6 +24,7 @@ impl ScanEngine {
             Box::new(CicdScanner::new()),
             Box::new(SecretsScanner::new()),
             Box::new(SupplyChainScanner::new()),
+            Box::new(SkillsScanner::new()),
         ]
     }
 
@@ -114,6 +116,63 @@ impl ScanEngine {
 
     /// Scan raw workflow YAML content (from API or string input).
     pub async fn scan_workflow_content(
+        &self,
+        content: &str,
+        file_path: &str,
+        target: &str,
+    ) -> Result<ScanReport> {
+        let start = Instant::now();
+        let mut report = ScanReport::new(target.to_string());
+
+        let mut plugins = Self::create_plugins();
+        for plugin in &mut plugins {
+            let _ = plugin.initialize().await;
+        }
+
+        let content_bytes = content.as_bytes();
+        let path = Path::new(file_path);
+
+        let context = ScanContext {
+            path,
+            scan_phase: ScanPhase::PostExtract,
+            file_content: Some(content_bytes),
+            metadata: HashMap::new(),
+        };
+
+        for plugin in &plugins {
+            match plugin.scan(&context).await {
+                Ok(plugin_report) => {
+                    let count = plugin_report.findings.len();
+                    report.findings.extend(plugin_report.findings);
+                    report.plugin_reports.push(PluginScanReport {
+                        plugin_name: plugin.name().to_string(),
+                        findings_count: count,
+                        duration_ms: plugin_report.duration_ms,
+                    });
+                }
+                Err(e) => {
+                    report.warnings.push(format!(
+                        "Plugin '{}' failed: {}",
+                        plugin.name(),
+                        e
+                    ));
+                }
+            }
+        }
+
+        report.scanned_files = 1;
+        report.scanned_bytes = content_bytes.len() as u64;
+        report.duration_ms = start.elapsed().as_millis() as u64;
+
+        for plugin in &mut plugins {
+            let _ = plugin.cleanup().await;
+        }
+
+        Ok(report)
+    }
+
+    /// Scan raw skill content (SKILL.md from API or string input).
+    pub async fn scan_skill_content(
         &self,
         content: &str,
         file_path: &str,

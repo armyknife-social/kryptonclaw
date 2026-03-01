@@ -69,3 +69,15 @@ pub struct ConfigParams {
 pub struct RulesParams {
     // No params
 }
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ScanSkillParams {
+    /// Raw SKILL.md content to scan
+    pub content: Option<String>,
+    /// GitHub repo in owner/repo format containing skill files
+    pub repo: Option<String>,
+    /// File path for reporting (default: SKILL.md)
+    pub file_path: Option<String>,
+    /// GitHub token (optional, falls back to GITHUB_TOKEN env)
+    pub token: Option<String>,
+}

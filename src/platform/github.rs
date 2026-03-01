@@ -277,6 +277,127 @@ impl GitHubClient {
         String::from_utf8(decoded).context("File content is not valid UTF-8")
     }
 
+    /// Fetch skill files from a repo: SKILL.md, _meta.json, and supporting scripts.
+    /// Searches the repo root and one level of subdirectories.
+    pub async fn get_skill_files(
+        &self,
+        owner: &str,
+        repo: &str,
+    ) -> Result<Vec<WorkflowFile>> {
+        self.check_rate_limit()?;
+        let url = format!(
+            "{}/repos/{}/{}/contents",
+            self.api_base, owner, repo
+        );
+
+        let resp = self
+            .client
+            .get(&url)
+            .headers(self.auth_headers())
+            .send()
+            .await
+            .context("Failed to list repo contents")?;
+
+        self.update_rate_limit(&resp);
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            bail!("GitHub API error ({}): {}", status, text);
+        }
+
+        let entries: Vec<serde_json::Value> = resp.json().await?;
+        let mut files = Vec::new();
+        let mut subdirs = Vec::new();
+
+        for entry in &entries {
+            let name = entry["name"].as_str().unwrap_or("");
+            let path = entry["path"].as_str().unwrap_or("");
+            let entry_type = entry["type"].as_str().unwrap_or("");
+
+            if entry_type == "file" && Self::is_skill_filename(name) {
+                if let Ok(content) = self.get_file_content(owner, repo, path).await {
+                    files.push(WorkflowFile {
+                        name: name.to_string(),
+                        path: path.to_string(),
+                        content,
+                        repo: format!("{}/{}", owner, repo),
+                        sha: entry["sha"].as_str().unwrap_or("").to_string(),
+                    });
+                }
+            } else if entry_type == "dir" {
+                subdirs.push(path.to_string());
+            }
+        }
+
+        // Scan one level of subdirectories for skill files
+        for subdir in subdirs {
+            if let Ok(sub_files) = self.get_skill_files_in_dir(owner, repo, &subdir).await {
+                files.extend(sub_files);
+            }
+        }
+
+        Ok(files)
+    }
+
+    fn is_skill_filename(name: &str) -> bool {
+        matches!(name, "SKILL.md" | "_meta.json")
+            || name.ends_with(".sh")
+            || name.ends_with(".py")
+            || name.ends_with(".js")
+            || name.ends_with(".ts")
+    }
+
+    async fn get_skill_files_in_dir(
+        &self,
+        owner: &str,
+        repo: &str,
+        dir: &str,
+    ) -> Result<Vec<WorkflowFile>> {
+        self.check_rate_limit()?;
+        let url = format!(
+            "{}/repos/{}/{}/contents/{}",
+            self.api_base, owner, repo, dir
+        );
+
+        let resp = self
+            .client
+            .get(&url)
+            .headers(self.auth_headers())
+            .send()
+            .await
+            .context("Failed to list directory contents")?;
+
+        self.update_rate_limit(&resp);
+
+        if !resp.status().is_success() {
+            return Ok(Vec::new());
+        }
+
+        let entries: Vec<serde_json::Value> = resp.json().await?;
+        let mut files = Vec::new();
+
+        for entry in entries {
+            let name = entry["name"].as_str().unwrap_or("");
+            let path = entry["path"].as_str().unwrap_or("");
+            let entry_type = entry["type"].as_str().unwrap_or("");
+
+            if entry_type == "file" && Self::is_skill_filename(name) {
+                if let Ok(content) = self.get_file_content(owner, repo, path).await {
+                    files.push(WorkflowFile {
+                        name: name.to_string(),
+                        path: path.to_string(),
+                        content,
+                        repo: format!("{}/{}", owner, repo),
+                        sha: entry["sha"].as_str().unwrap_or("").to_string(),
+                    });
+                }
+            }
+        }
+
+        Ok(files)
+    }
+
     /// Get current rate limit status.
     pub async fn get_rate_limit(&self) -> Result<RateLimit> {
         let url = format!("{}/rate_limit", self.api_base);

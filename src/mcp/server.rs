@@ -4,7 +4,8 @@ use crate::mcp::types::*;
 use crate::output::sarif;
 use crate::platform::github::GitHubClient;
 use crate::plugins::builtin::cicd::CicdScanner;
-use crate::scan::api_scan;
+use crate::plugins::builtin::skills::SkillsScanner;
+use crate::scan::{api_scan, skill_scan};
 use rmcp::handler::server::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::*;
@@ -146,6 +147,69 @@ impl KryptonclawMcpServer {
         }
     }
 
+    /// Scan ClawdHub/Clawdbot skill content or a skill repo for security issues.
+    #[tool(
+        description = "Scan ClawdHub/Clawdbot skill files for prompt injection, credential exfiltration, and malicious code. Provide raw SKILL.md content or a GitHub repo in owner/repo format."
+    )]
+    async fn kryptonclaw_scan_skill(
+        &self,
+        Parameters(params): Parameters<ScanSkillParams>,
+    ) -> Result<CallToolResult, McpError> {
+        if let Some(content) = params.content {
+            let file_path = params.file_path.unwrap_or_else(|| "SKILL.md".to_string());
+            let engine = ScanEngine::new(self.config.clone());
+
+            match engine
+                .scan_skill_content(&content, &file_path, "inline")
+                .await
+            {
+                Ok(report) => {
+                    let text = crate::output::text::format_text(&report);
+                    *self.last_scan.lock().unwrap() = Some(report);
+                    Ok(CallToolResult::success(vec![Content::text(text)]))
+                }
+                Err(e) => Ok(CallToolResult::error(vec![Content::text(format!(
+                    "Skill scan failed: {}",
+                    e
+                ))])),
+            }
+        } else if let Some(repo) = params.repo {
+            let token = params
+                .token
+                .or_else(|| std::env::var("GITHUB_TOKEN").ok())
+                .or_else(|| std::env::var("GH_TOKEN").ok())
+                .unwrap_or_default();
+
+            let parts: Vec<&str> = repo.splitn(2, '/').collect();
+            if parts.len() != 2 {
+                return Ok(CallToolResult::error(vec![Content::text(format!(
+                    "Invalid repo: {}. Expected owner/repo",
+                    repo
+                ))]));
+            }
+
+            let client = GitHubClient::new(token);
+            match skill_scan::scan_skill_repo_api(&client, parts[0], parts[1], &self.config).await
+            {
+                Ok(report) => {
+                    let text = crate::output::text::format_text(&report);
+                    *self.last_scan.lock().unwrap() = Some(report);
+                    Ok(CallToolResult::success(vec![Content::text(
+                        sanitize_output(&text),
+                    )]))
+                }
+                Err(e) => Ok(CallToolResult::error(vec![Content::text(format!(
+                    "Skill repo scan failed: {}",
+                    e
+                ))])),
+            }
+        } else {
+            Ok(CallToolResult::error(vec![Content::text(
+                "Provide either 'content' (raw SKILL.md) or 'repo' (owner/repo) to scan.",
+            )]))
+        }
+    }
+
     /// Query and filter findings from the last scan.
     #[tool(
         description = "Query and filter findings from the last scan. Optionally filter by minimum severity or file path pattern."
@@ -193,7 +257,8 @@ impl KryptonclawMcpServer {
         &self,
         Parameters(_params): Parameters<RulesParams>,
     ) -> Result<CallToolResult, McpError> {
-        let rules = CicdScanner::list_rules();
+        let mut rules = CicdScanner::list_rules();
+        rules.extend(SkillsScanner::list_rules());
         let text = serde_json::to_string_pretty(&rules).unwrap_or_else(|_| "[]".to_string());
         Ok(CallToolResult::success(vec![Content::text(text)]))
     }
@@ -206,7 +271,8 @@ impl KryptonclawMcpServer {
         &self,
         Parameters(params): Parameters<ExplainParams>,
     ) -> Result<CallToolResult, McpError> {
-        let rules = CicdScanner::list_rules();
+        let mut rules = CicdScanner::list_rules();
+        rules.extend(SkillsScanner::list_rules());
         let rule = rules.iter().find(|r| r.id == params.finding_id);
 
         match rule {
